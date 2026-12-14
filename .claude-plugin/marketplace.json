@@ -1,0 +1,14 @@
+{
+  "name": "skill-seo-audit",
+  "description": "SEO audit skill for Claude Code",
+  "owner": { "name": "yakovyshynVitalii" },
+  "plugins": [
+    {
+      "name": "seo-audit",
+      "description": "Technical SEO audit of a website with a 0–100 score, prioritized problems and ready-to-apply fixes.",
+      "version": "1.0.0",
+      "category": "development",
+      "source": "./"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "seo-audit",
+  "version": "1.0.0",
+  "description": "Technical SEO audit of a website with a 0–100 score, prioritized problems and ready-to-apply fixes. Works from a live URL, from project code (Nuxt/Vue, Next and others) or both, with Playwright browser checks.",
+  "author": { "name": "yakovyshynVitalii" },
+  "homepage": "https://github.com/yakovyshynVitalii/skill-seo-audit",
+  "repository": "https://github.com/yakovyshynVitalii/skill-seo-audit",
+  "keywords": ["seo", "audit", "technical-seo", "schema", "hreflang", "sitemap", "nuxt", "playwright"]
+}

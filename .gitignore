@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+node_modules/
+# audit output
+seo-audit-report*.md
+site.json
+pages.json
+browser.json
+elements.json
+results.json
+context.json
