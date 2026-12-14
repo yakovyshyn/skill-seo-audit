@@ -141,6 +141,16 @@ def _decode_body(body, headers):
 
 
 def fetch(url, ua="googlebot", method="GET", max_redirects=10, extra_headers=None, follow=True):
+    """Fetch, retrying once after a network error or timeout: one slow response should not become a "broken" page."""
+    r = _fetch_once(url, ua, method, max_redirects, extra_headers, follow)
+    if r.get("status") is None:
+        time.sleep(2)
+        r = _fetch_once(url, ua, method, max_redirects, extra_headers, follow)
+        r["retried"] = True
+    return r
+
+
+def _fetch_once(url, ua="googlebot", method="GET", max_redirects=10, extra_headers=None, follow=True):
     """Fetch with manual redirects. Returns dict with status, chain, headers (lower-case), body bytes."""
     chain, current = [], url
     status, headers, body = None, {}, b""
@@ -1233,7 +1243,9 @@ def crawl_links(origin, sitemap_locs, limit):
                     can = norm_url(urljoin(r["final_url"], hm.group(1).replace("&amp;", "&")))
                     if can != norm_url(r["final_url"]):
                         non_canonical.append({"url": u, "canonical": can, "noindex": noindex, "linked_from": sources.get(u, [])})
-            for h in re.findall(r"<a\b[^>]*?\bhref\s*=\s*[\"']([^\"'#]+)", html, re.I):
+            # a real href attribute only (not data-*--href bindings), and not inside inert <template> blocks
+            linkable = re.sub(r"<template\b.*?</template>", " ", html, flags=re.I | re.S)
+            for h in re.findall(r"<a\b[^>]*?\shref\s*=\s*[\"']([^\"'#]+)", linkable, re.I):
                 full = urljoin(r["final_url"], h.replace("&amp;", "&"))
                 pu = urlparse(full)
                 if pu.scheme not in ("http", "https") or pu.netloc.lower() != host:
@@ -1343,7 +1355,8 @@ def i18n_parity(pages, sitemap_urls):
                 probs.append("same title in both languages (untranslated?)")
             if p.get("description") and p.get("description") == q.get("description"):
                 probs.append("same meta description in both languages (untranslated?)")
-            if p.get("html_lang") and q.get("html_lang") and p["html_lang"].split("-")[0] == q["html_lang"].split("-")[0]:
+            # same full code only: pt-PT vs pt-BR (or en-GB vs en-US) are different, correctly declared versions
+            if p.get("html_lang") and q.get("html_lang") and p["html_lang"].lower() == q["html_lang"].lower():
                 probs.append(f"both pages declare html lang '{p['html_lang']}'")
             if probs:
                 issues.append({"page": u, "alternate": t, "lang": a["lang"], "problem": "; ".join(probs)})
