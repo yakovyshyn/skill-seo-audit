@@ -17,6 +17,7 @@ Skill files:
 - `scripts/seo_probe.py` — raw HTML of pages (`page`) and site level (`site`: robots, sitemap, host variants, 404, llms.txt, headers). Python 3 stdlib only.
 - `scripts/browser_checks.cjs` — Playwright checks.
 - `scripts/page_elements.cjs` — page elements by type (breadcrumbs, FAQ, reviews, trust, NAP, CTA, facts, links, media, first screen).
+- `scripts/lighthouse_summary.py` — optional: SEO-relevant summary of Lighthouse JSON reports (lab metrics, render-blocking, image and JS savings).
 - `scripts/score.py` — score from `results.json`.
 
 Below, `$SKILL` is the directory containing this file.
@@ -97,13 +98,17 @@ What `site` gives beyond the basics — use all of it, it covers the whole site,
 - `sitemap.jsonld_id_conflicts` → SCH-09.
 - `trust.links_from_home` (about, contact, privacy, terms, editorial, responsible) and `trust.organization` (sameAs, contact data) → CNT-08. Pattern matching can miss pages with unusual names: open the footer before calling something missing.
 - `robots.ai_bots` — every known AI bot with its purpose (search / training / user / token) and whether `/` is allowed → ROB-06.
+- `resources` → RND-16: images, CSS and JS used by the home page and checked sitemap pages (same-origin first, `--resource-limit`), with `broken` entries and the pages that use them. A broken third-party file matters only if the page needs it to render.
+- `sitemap.canonical_chains` → HEAD-05: canonicals pointing to a URL that redirects, fails, is noindex, or canonicalises further (chain or loop).
+- `sitemap.schema_text_drift` → SCH-05: JSON-LD values (name, telephone, price, review count, street) not found in the page text. Open the page and confirm: a value may be shown in another language or format.
+- `sitemap.page_stats` also has `without_title`, `under_20_words`, `seo_tags_after_head_break` (HEAD-11), `without_main` (CNT-11), `with_unnamed_links` (CNT-12), `status_4xx_not_404` (MAP-02).
 - `indexnow` → MAP-10: the probe cannot see the key file; `cloudflare: true` means Crawler Hints may already send IndexNow (ask or check the dashboard). In project mode `grep -ri indexnow`.
 
 `page` fetches every URL as Googlebot-mobile and as a desktop browser (`--ua both`). `ua_variants` lists differences; site builders often serve different HTML, and DevTools in the user's browser shows the desktop one. Report H1 counts and other values from the version the user will check, and mention when the two differ.
 
 In `url+project` mode run both sets — for production and for the local build: a difference between them (e.g. noindex or a different canonical host in production via env) is a finding of its own.
 
-Every page in `page` output also has `schema_fields` (missing required/recommended properties per type, types without a Google rich result → SCH-06/08), `eeat` (author, dates, `<time>`), `external_domains`, `trust_links`, `rdfa_types`, `html_bytes`.
+Every page in `page` output also has `schema_fields` (missing required/recommended properties per type, types without a Google rich result → SCH-06/08), `eeat` (author, dates, `<time>`), `external_domains`, `trust_links`, `rdfa_types`, `html_bytes`, `html_validity` (doctype, duplicate html/head/body, `head_break` — the first element that ends `<head>` for Google — and `seo_tags_after_head_break` → HEAD-11), `semantic` (landmarks, `main_share` → CNT-11), `a11y` (links/buttons without a name, iframes without title, unlabelled fields → CNT-12), `resources`, `schema_text_drift` (SCH-05).
 
 `flags` in the output are quick automatic hints tagged with the item ID. They are not verdicts: verify them and add your own analysis. `site.json` also has a top-level `flags` list; `pages.json` has a `summary` with duplicate titles/descriptions and hreflang reciprocity problems.
 
@@ -128,7 +133,19 @@ NODE_PATH=~/.cache/seo-audit/node_modules node $SKILL/scripts/page_elements.cjs 
 
 For every URL it returns `mainText` (header/footer removed), `outline`, `breadcrumbs`, `faq`, `reviews`, `trust`, `nap`, `ctas` (with `aboveFold` on mobile), `facts` (prices, durations), `contentLinks`, `media`, `firstScreen`. These are signals with snippets, not verdicts: read `mainText` and the snippets, compare with `context.json`, then decide PGE-01…11. Check at least one page of every type, including pages that exist only in the sitemap.
 
-If installing is impossible, mark the browser-only items (RND-03/04/05/10/12, I18N-09/11, lab PERF-01, PGE-02…11) `unchecked` and say so in the report.
+### Lighthouse (optional)
+
+If `npx` works, run Lighthouse (mobile, default) on the home page and one page of each main template, using Playwright's Chromium:
+
+```bash
+export CHROME_PATH="$(node -e "console.log(require('playwright').chromium.executablePath())" 2>/dev/null || NODE_PATH=~/.cache/seo-audit/node_modules node -e "console.log(require('playwright').chromium.executablePath())")"
+npx -y lighthouse <url> --quiet --only-categories=performance,seo --chrome-flags="--headless=new" --output=json --output-path=$W/lh-home.json
+python3 $SKILL/scripts/lighthouse_summary.py $W/lh-*.json --out $W/lighthouse.json
+```
+
+Use `metrics` for lab PERF-01 (single run; field data outranks it), `opportunities` for PERF-03 / CNT-02 / CNT-04 / PERF-02, `seo_audits_failed` as a cross-check of your own findings. Lab TBT on a throttled mobile profile is often high on JS-heavy sites: report it as a lab signal, not as a measured INP. Without Lighthouse, PERF-03 is `unchecked`.
+
+If installing is impossible, mark the browser-only items (RND-03/04/05/10/12/17, I18N-09/11, lab PERF-01, PGE-02…11) `unchecked` and say so in the report.
 
 Reading `browser.json`:
 - `navigation.steps[].diffsVsDirectLoad` / `leftoversFromPreviousPage` — head after a click differs from a direct load or kept values from the previous page → RND-03. `back.diffs` → RND-04.
@@ -137,6 +154,7 @@ Reading `browser.json`:
 - `direct[].clickableWithoutLink` — RND-09 candidates. It is a heuristic: action buttons and sliders are fine; product cards, menu items, category tiles that navigate without `<a href>` are a fail.
 - `mobile[]` → RND-12; `perf[]` → PERF-01 (lab, single run; if the LCP element has `loading="lazy"` → CNT-02).
 - `i18n.switcher` / `switchClick` → I18N-11; `acceptLanguage[].redirected` → I18N-09.
+- `direct[].uncaughtExceptions` → RND-17 (name the script; a third-party widget error that does not affect content is not a fail). `direct[].failedResources` → RND-16 (rendered view: includes files requested by JS, which the probe cannot see).
 
 ## 5. Analysis
 
@@ -160,6 +178,8 @@ Items that need judgement:
 - **HEAD-10.** A canonicalised parameter link (`/tool?game=x` → canonical `/tool`) is not an error by itself; it is a problem when such links are numerous, in the navigation, or the variant should have been its own landing page (then the fix is a real URL, not a different link).
 - **I18N-12.** Small length differences between languages are natural (Russian/Ukrainian text is often 10–20 % shorter than German, longer than English in characters, not words). Report missing sections, missing FAQ/tables and untranslated fields, not a 10 % word gap.
 - **I18N-08.** Compare `html lang`, hreflang, og:locale, `inLanguage` and the locale code in the i18n config. The config/URL code may be `ua`, but attributes must use ISO (`uk`). Flag each mismatch separately.
+
+Severe problems carry `"severe"` in the result and cap the score (see `scoring.md`): `"no_title"` on HEAD-03 when indexable pages have no `<title>`, `"head_broken"` on HEAD-11 when canonical/robots/hreflang/description come after an element that ends `<head>`, `"empty_page"` on CNT-05 when landing pages have < 20 words. Set them only when that really happens on indexable pages.
 
 Give every non-`pass` result a `confidence`: `confirmed` (seen in the raw HTML / response, reproducible), `likely` (strong signal, one step not verified, e.g. a pattern seen on a sample), `hypothesis` (inferred or judgement-based, e.g. possible cannibalization, an assumption about intent). A hypothesis lowers the score but never triggers a cap — so do not mark something a hypothesis just to soften the grade, and do not call a guess confirmed.
 
@@ -249,3 +269,14 @@ After the report, ask whether to apply the fixes (all, P0 only, or selected). Ch
 - Keep requests to a live site moderate: a sample, not a crawl; the scripts already wait between requests.
 - Stop every process you started (preview server, static server) when done.
 - What cannot be verified (field Core Web Vitals, GSC state, IP-based redirects) goes under "Manual checks" instead of being guessed.
+
+## Manual checks to suggest (no external services in the skill)
+
+Positions, backlinks and AI visibility need data the skill does not have. Suggest these in "Manual checks", picking the ones that fit the site:
+
+- **Indexing:** GSC → Pages (why pages are not indexed), URL Inspection → Live test on P0 pages; `site:domain` only as a rough sanity check.
+- **Positions and queries:** GSC → Performance → Queries/Pages for 3 months: queries with impressions but position 8–20 (quick wins), pages losing clicks, queries where two pages alternate (cannibalization, CNT-10). Bing Webmaster Tools for Bing/Copilot.
+- **Backlinks:** GSC → Links (top linking sites, top linked pages), Bing Webmaster Tools → Backlinks (free, includes competitors). Look for links to 404 pages (restore or 301) and for spam spikes.
+- **Local:** Google Business Profile — categories, NAP identical to the site (PGE-06), reviews; search the main local query from the city in a private window.
+- **AI answers:** ask ChatGPT (search on), Perplexity, Gemini and Google AI Mode the 3–5 target queries from `context.json`: is the site cited, which competitors are, which page is used. Repeat after fixes; answers vary, so record date and wording.
+- **Field Core Web Vitals:** PageSpeed Insights / CrUX for the origin and key templates.

@@ -7,7 +7,8 @@
  *                           [--no-mobile] [--no-i18n] [--timeout 30000]
  *
  * Checks:
- *   direct      raw HTML vs hydrated DOM (RND-05, SCH-07), console hydration warnings, mixed content (RND-11)
+ *   direct      raw HTML vs hydrated DOM (RND-05, SCH-07), console hydration warnings, mixed content (RND-11),
+ *               JavaScript errors and uncaught exceptions (RND-17), resources that fail to load (RND-16)
  *   navigation  client-side clicks: head after nav vs direct load, duplicates, leftovers (RND-03); back button (RND-04)
  *   clickable   pointer elements that are not links/buttons — navigation without <a href>? (RND-09)
  *   hidden      text that appears only after clicking tabs/accordions/"show more" (RND-10)
@@ -137,8 +138,19 @@ async function openDirect(context, url) {
   const page = await context.newPage();
   const consoleMsgs = [];
   const insecure = [];
+  const pageErrors = [];
+  const failed = [];
   page.on('console', m => { if (['error', 'warning'].includes(m.type())) consoleMsgs.push(`${m.type()}: ${m.text().slice(0, 300)}`); });
+  page.on('pageerror', e => pageErrors.push(String(e && e.message || e).slice(0, 300)));
   page.on('request', r => { if (url.startsWith('https:') && r.url().startsWith('http:')) insecure.push(r.url()); });
+  page.on('response', r => {
+    const st = r.status();
+    if (st >= 400) failed.push({ url: r.url().slice(0, 200), status: st, type: r.request().resourceType(), sameOrigin: r.url().startsWith(ORIGIN) });
+  });
+  page.on('requestfailed', r => {
+    const why = (r.failure() && r.failure().errorText) || 'failed';
+    if (!/ERR_ABORTED/.test(why)) failed.push({ url: r.url().slice(0, 200), status: why, type: r.resourceType(), sameOrigin: r.url().startsWith(ORIGIN) });
+  });
   let resp;
   try { resp = await page.goto(url, { waitUntil: 'networkidle', timeout: TIMEOUT }); }
   catch (e) {
@@ -150,7 +162,7 @@ async function openDirect(context, url) {
   try { rawHtml = resp ? await resp.text() : null; } catch (e) { /* body unavailable */ }
   const hydrated = await page.evaluate(snap, null);
   const raw = rawHtml ? await page.evaluate(snap, { html: rawHtml, url: resp.url(), withText: true }) : null;
-  return { page, url, status: resp ? resp.status() : null, finalUrl: page.url(), raw, hydrated, console: consoleMsgs, insecure };
+  return { page, url, status: resp ? resp.status() : null, finalUrl: page.url(), raw, hydrated, console: consoleMsgs, insecure, pageErrors, failed };
 }
 
 // ---------- checks ----------
@@ -207,6 +219,8 @@ async function directChecks(context, out, cache) {
       rawJsonld: d.raw ? d.raw.jsonld : null, hydratedJsonld: d.hydrated.jsonld,
       duplicatesInHydratedHead: duplicates(d.hydrated),
       hydrationWarnings, consoleErrors: d.console.filter(m => m.startsWith('error')).slice(0, 10),
+      uncaughtExceptions: d.pageErrors.slice(0, 10),
+      failedResources: [...new Map(d.failed.filter(f => f.url !== d.finalUrl).map(f => [f.url + ' ' + f.status, f])).values()].slice(0, 25),
       insecureRequests: d.insecure.slice(0, 10),
       hiddenContent: hidden,
       clickableWithoutLink: clickable,

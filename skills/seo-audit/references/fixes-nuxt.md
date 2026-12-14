@@ -69,6 +69,17 @@ Modules: `@nuxtjs/sitemap`, `@nuxtjs/robots`, `nuxt-schema-org`, `nuxt-og-image`
 - AI bots (ROB-06) — `@nuxtjs/robots`: `robots: { groups: [{ userAgent: ['GPTBot', 'CCBot', 'Google-Extended'], disallow: ['/'] }, { userAgent: ['OAI-SearchBot', 'Claude-SearchBot', 'PerplexityBot'], allow: ['/'] }] }` — only after the business decides.
 - IndexNow (MAP-10) — put the key file in `public/<key>.txt` and ping `https://api.indexnow.org/indexnow` from the deploy pipeline with the changed URLs (Nitro task or CI step), or enable Cloudflare Crawler Hints.
 
+## Page health and markup
+
+- Broken images/CSS/JS (RND-16) — files in `public/` are served from the root (`/img/x.webp`, not `/public/img/x.webp`); for `assets/` import them so Vite hashes the path; with `app.baseURL` or a CDN check `app.cdnURL`. After a deploy, old hashed chunks 404 for open tabs — keep the previous build's `_nuxt/` files for a while or reload on `app:chunkError` (`experimental.emitRouteChunkError: 'automatic'`).
+- Uncaught JS errors (RND-17) — reproduce with `npm run build && npm run preview`; errors only in production are often `window`/`document` used during SSR (move into `onMounted` or `<ClientOnly>`) or a plugin without `.client` suffix. Third-party widgets: load with `useScript` and handle `onError`.
+- Canonical chains (HEAD-05) — the canonical must be the final URL: with `nuxt-seo-utils`/`@nuxtjs/seo` set `site.url` and `site.trailingSlash` to match the redirect rules, so the canonical never points to a URL that redirects; a page canonicalising to another page must point to one that is self-canonical.
+- Head broken by an element (HEAD-11) — in Nuxt it is almost always injected HTML: a `<noscript><iframe>` from GTM placed in `app.head` instead of the body (`useHead({ noscript: [{ innerHTML: ..., tagPosition: 'bodyOpen' }] })`), or a `<div>`/`<img>` in `app.html`/`nitro` plugin. In site builders: custom code added to "Head" that contains an `<img>` pixel — move it to "Body end".
+- Semantic HTML (CNT-11) — `layouts/default.vue`: `<header>…</header><main><slot /></main><footer>…</footer>`; articles in `<article>`, menus in `<nav>`. One `<main>` per page.
+- Accessible names (CNT-12) — icon links: `<NuxtLink to="/cart" aria-label="Cart"><Icon name="cart" aria-hidden="true" /></NuxtLink>`; logo link: `alt` on the logo image; `<iframe title="Map: salon location">`; inputs inside `<label>` or with `aria-label`.
+- Markup vs visible text (SCH-05) — build JSON-LD from the same data the template renders (`useSchemaOrg([defineProduct({ name: product.name, offers: { price: product.price } })])`), never from a separate hard-coded block; for a local business take NAP from one config used by both the footer and `defineLocalBusiness`.
+- Lab performance (PERF-03) — render-blocking CSS: `features.inlineStyles` (default in Nuxt 3/4 for SSR) and no global heavy CSS frameworks; long tasks: lazy hydration (`<LazyX hydrate-on-visible />` in Nuxt 3.16+), `useScript` with `trigger: 'onNuxtReady'` for analytics and chat widgets, `@nuxt/image` with `format="webp"` and `sizes`.
+
 ## Other frameworks (briefly)
 
 - **Next.js (App Router):** `export const metadata` / `generateMetadata` (title, description, `alternates.canonical`, `alternates.languages`, `openGraph`, `robots`); `app/robots.ts`, `app/sitemap.ts`; `notFound()` for 404; `next/link` for links.

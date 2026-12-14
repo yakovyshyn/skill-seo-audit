@@ -46,6 +46,8 @@ Conversion and UX problems (broken booking, wrong CTA, missing reviews) are repo
 - **RND-12** · P1 · Mobile viewport has the same content, meta and links as desktop (Google indexes the mobile version). Site builders (Wix, Tilda…) serve different HTML to Googlebot-mobile and desktop UAs: check both (`seo_probe.py page` does it by default, see `ua_variants`). How: probe, browser.
 - **RND-13** · P0 · No orphan pages: every indexable page — above all every sitemap URL — is reachable from the home page through real `<a href>` links in the HTML (ideally ≤ 3 clicks). A page that exists only in the sitemap is "not on the site" for users and gets almost no internal link weight. > 10 % orphans among sitemap URLs = fail. How: probe (`site` → `link_graph`).
 - **RND-14** · P1 · Internal links lead straight to the final page: no links to 4xx/5xx (broken) and no links to URLs that redirect (update the href to the final URL, especially after migrations and slug changes). How: probe (`link_graph.broken_links`, `links_to_redirects` with the pages that link to them).
+- **RND-16** · P1 · Images, stylesheets and scripts the pages use load without errors (no 4xx/5xx, no failed requests): Google renders pages with these files, so a broken CSS/JS file can hide content or links from the rendered version, and broken images drop out of Image search. Third-party files count when the page needs them to render. How: probe (`site` → `resources.broken` with the pages that use them), browser (`direct[].failedResources`).
+- **RND-17** · P1 · No uncaught JavaScript exceptions on page load. A thrown error during render or hydration can leave content, links or head tags unrendered for Google and users. Warnings and errors from third-party widgets that do not affect content are not a fail; say which script throws. How: browser (`direct[].uncaughtExceptions`, `consoleErrors`).
 - **RND-15** · P1 · The HTML of a page is under 2 MB: Googlebot processes only the first 2 MB of an HTML file and ignores the rest (links, text, JSON-LD at the end). Large inline state (`__NUXT__`, `__NEXT_DATA__`, inline SVG sprites, huge catalogues) is the usual cause; > 1.2 MB is a warning. How: probe (`html_bytes`, `link_graph.large_html`, `page_stats.html_over_1_2mb`).
 
 ## 2. Head basics (HEAD)
@@ -54,11 +56,12 @@ Conversion and UX problems (broken booking, wrong CTA, missing reviews) are repo
 - **HEAD-02** · P1 · `<meta charset="utf-8">` and `<meta name="viewport" content="width=device-width, initial-scale=1">`. How: probe.
 - **HEAD-03** · P0 · `<title>` unique per page, reflects its content, roughly 50–60 characters. How: probe, judge.
 - **HEAD-04** · P1 · `<meta name="description">` unique, roughly 140–160 characters. How: probe, judge.
-- **HEAD-05** · P0 · `<link rel="canonical">`: absolute URL, self-referencing on indexable pages, points only to a URL with status 200, not noindex and not blocked in robots.txt; no utm/sort parameters; matches the sitemap URL and `og:url`. How: probe.
+- **HEAD-05** · P0 · `<link rel="canonical">`: absolute URL, self-referencing on indexable pages, points only to a URL with status 200, not noindex and not blocked in robots.txt, whose own canonical is itself (no chains A → B → C, no loops A ↔ B); no utm/sort parameters; matches the sitemap URL and `og:url`. How: probe.
 - **HEAD-06** · P0 · `meta robots` / `X-Robots-Tag`: index, follow on landing pages (recommended to state explicitly); `noindex` on service pages (account, cart, checkout, auth, internal search, filter duplicates); `noindex` is never combined with a canonical pointing elsewhere. How: probe, judge.
 - **HEAD-07** · P1 · Favicon: `<link rel="icon">` (svg or png, square, size a multiple of 48 px), `/favicon.ico` at the root as fallback, `apple-touch-icon` 180×180. How: probe.
 - **HEAD-08** · P2 · Recommended: web manifest and `theme-color`. How: probe.
 - **HEAD-09** · P1 · No duplicates in head: one title, one description, one canonical, one meta robots. How: probe, browser.
+- **HEAD-11** · P1 · HTML structure Google can parse: `<!DOCTYPE html>`, one `<html>`, `<head>` and `<body>`; `<head>` contains only head elements (meta, link, title, style, script, noscript, base, template). Any other element there (`<img>`, `<div>`, `<iframe>`, text — often injected by a tag manager or a widget) ends the head for Google, and every tag after it — canonical, robots, hreflang, description — is ignored. SEO tags after such an element = fail (the score is capped, see `scoring.md`). Duplicate `id` attributes are a minor note. How: probe (`html_validity`, `page_stats.seo_tags_after_head_break`).
 - **HEAD-10** · P1 · Canonical consistency: every signal names the same URL as the canonical — internal links, sitemap `<loc>`, hreflang targets (HTML and sitemap), `og:url`, redirect targets. Internal links must point to the canonical URL, not to parameter/duplicate variants whose canonical is elsewhere (each such link spends crawl budget and splits signals). A few deliberate parameter links (filters, deep links into a tool) are acceptable when the variant is canonicalised; links from the main navigation or on every page are not. How: probe (`link_graph.links_to_non_canonical`, `sitemap.hreflang_target_problems`, SOC-01 og:url flag).
 
 ## 3. Social (SOC)
@@ -84,6 +87,9 @@ Open Graph is read by Facebook, LinkedIn, Telegram, Viber, Slack, Discord.
 - **CNT-09** · P2 · Authorship and freshness on content pages (articles, guides, research, reviews): a visible author or responsible team with a page about them, a visible publication/update date that matches `datePublished`/`dateModified`, and links to primary sources for factual claims (studies, official data, regulators). YMYL sites: raised to P1. How: probe (`eeat`, `page_stats.with_author/with_date_modified/with_external_links`), judge.
 - **CNT-10** · P1 · No keyword cannibalization: two indexable pages in the same language do not target the same query (near-identical title + H1 and intent). Pairs built from one template for different entities (Fibonacci vs D'Alembert) are fine. Fix: merge and 301, or re-target one page and link between them. How: probe (`sitemap.cannibalization_candidates`, `likely_template_siblings`), judge.
 
+- **CNT-11** · P2 · Semantic HTML: the main content is inside `<main>` (one per page), articles in `<article>`, navigation in `<nav>`, with header/footer outside `<main>`. Search engines and AI answer engines use landmarks to separate content from boilerplate and to pick passages to quote; a page built only from `<div>`s is harder to extract. How: probe (`semantic.landmarks`, `main_share` = share of words inside `<main>`).
+- **CNT-12** · P2 · Accessible names that search also reads: every link has text, an image with `alt`, or `aria-label` (icon links otherwise pass no anchor text); buttons have a name; `<iframe>` has `title`; form fields have a label. Only these few checks: they overlap with SEO, the rest of accessibility is outside the score. How: probe (`a11y`, `page_stats.with_unnamed_links`).
+
 ## 5. URL structure (URL)
 
 - **URL-01** · P0 · One page — one URL. Variants (case, trailing slash, `index.html`, parameters) resolve to the main URL via 301 or canonical instead of serving a 200 duplicate. How: probe.
@@ -99,7 +105,7 @@ Open Graph is read by Facebook, LinkedIn, Telegram, Viber, Slack, Discord.
 - **SCH-02** · P1 · `WebSite` (name, alternateName, url) on the homepage — affects the site name shown in results. How: probe.
 - **SCH-03** · P2 · Recommended: entities linked via `@id` (Organization ↔ WebSite ↔ WebPage); `SearchAction` — Google no longer shows it, but the markup is valid and other systems may use it. How: probe.
 - **SCH-04** · P1 · Landing pages carry markup for their type (see table below). How: probe, judge.
-- **SCH-05** · P0 · Every value in the markup (price, availability, rating, name, dates, breadcrumbs) matches visible content; no markup for invisible content. How: judge.
+- **SCH-05** · P0 · Every value in the markup (price, availability, rating, name, dates, breadcrumbs) matches visible content; no markup for invisible content. The probe compares name, telephone, price, review count and street address with the page text (`schema_text_drift`); confirm each hit on the page — a value may be visible in another form (translated street name, price "from"). How: probe, judge.
 - **SCH-06** · P1 · Validity: JSON parses, required fields present, dates in ISO 8601, currency in ISO 4217, absolute URLs, no duplicate entities with conflicting data. How: probe, judge.
 - **SCH-07** · P1 · JSON-LD is in the SSR HTML, not added only on the client. How: probe, browser.
 - **SCH-08** · P2 · Markup relies only on types that still produce a Google rich result or carry real meaning; types whose rich result was removed (`HowTo`, `ClaimReview`, `SpecialAnnouncement`; `FAQPage` since 2026-05-07) are harmless but should not be sold as a ranking or SERP feature, and effort goes to supported types. Recommended properties present per type (probe `schema_fields.missing_recommended`). How: probe, judge.
@@ -166,6 +172,7 @@ Single-language site — mark every item `na`.
 ## 11. Performance (PERF)
 
 - **PERF-01** · P1 · Core Web Vitals at the 75th percentile: LCP ≤ 2.5 s, INP ≤ 200 ms, CLS ≤ 0.1. Field data (CrUX, PageSpeed Insights) outranks lab data. How: browser (approximate), judge.
+- **PERF-03** · P2 · Lab diagnostics (Lighthouse, mobile): no render-blocking CSS/JS in the critical path, Total Blocking Time ≤ 200 ms (lab proxy for INP), no oversized images or large unused JS on landing pages. Optional: needs Lighthouse; otherwise `unchecked`. How: lighthouse (`scripts/lighthouse_summary.py`).
 - **PERF-02** · P2 · Recommended: compression (brotli/gzip) and `Cache-Control` for static assets. How: probe.
 
 ## 12. Security & services (SEC)

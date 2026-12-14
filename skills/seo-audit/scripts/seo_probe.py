@@ -3,7 +3,7 @@
 
 Usage:
   seo_probe.py page <url-or-file> [<url-or-file> ...] [--ua both|googlebot|browser] [--out file.json]
-  seo_probe.py site <base-url> [--full-limit 500] [--sample 30] [--crawl-limit 400] [--delay 0.3] [--out file.json]
+  seo_probe.py site <base-url> [--full-limit 500] [--sample 30] [--crawl-limit 400] [--resource-limit 120] [--delay 0.3] [--out file.json]
 
 `page` fetches each URL exactly as a crawler gets it (no JavaScript), follows redirects
 manually to record the chain, and extracts head/meta/links/images/JSON-LD plus quick flags.
@@ -22,6 +22,7 @@ home page over real <a href> links to find sitemap URLs that the site never link
 import argparse
 import gzip
 import json
+from html import unescape as html_unescape
 import random
 import re
 import string
@@ -63,6 +64,9 @@ AI_BOT_PURPOSE = {
     "CCBot": "training", "Bytespider": "training", "meta-externalagent": "training",
 }
 AI_BOTS = list(AI_BOT_PURPOSE)
+HEAD_ALLOWED = {"meta", "link", "title", "style", "script", "noscript", "base", "template"}
+SEO_HEAD_TAGS = ("title", "description", "robots", "canonical", "hreflang", "og:")
+LANDMARKS = ("main", "article", "nav", "header", "footer", "aside", "section")
 GOOGLEBOT_HTML_LIMIT = 2 * 1024 * 1024  # Googlebot processes only the first 2 MB of an HTML file
 TRUST_PATTERNS = {
     "about": r"about|o-nas|pro-nas|o-kompanii|team|komanda|о нас|про нас|о компании|про компанію|команда|über uns",
@@ -198,9 +202,78 @@ class Extractor(HTMLParser):
         self.onclick_elements = []
         self._anchor = None
         self.times, self.rdfa_types = [], set()
+        # html validity that matters for SEO: an element that is not allowed in <head> makes Google end the head there
+        self.doctype = False
+        self.tag_counts = {"html": 0, "head": 0, "body": 0}
+        self.head_break, self.seo_after_break = None, []
+        self.ids = []
+        # semantic landmarks and text inside <main>
+        self.landmarks = {k: 0 for k in LANDMARKS}
+        self._main_depth, self.main_text = 0, []
+        # accessible names
+        self._button, self.buttons = None, []
+        self.iframes, self.inputs, self.label_for, self._label_depth = [], [], set(), 0
+
+    def handle_decl(self, decl):
+        if decl.lower().startswith("doctype"):
+            self.doctype = True
+
+    def _seo_tag_name(self, tag, a):
+        if tag == "title":
+            return "title"
+        if tag == "meta":
+            n = (a.get("name") or a.get("property") or "").lower()
+            if n in ("description", "robots", "googlebot") or n.startswith("og:"):
+                return n
+        if tag == "link":
+            rel = (a.get("rel") or "").lower().split()
+            if "canonical" in rel:
+                return "canonical"
+            if "alternate" in rel and a.get("hreflang") is not None:
+                return "hreflang"
+        return None
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v if v is not None else "") for k, v in attrs}
+        if tag in ("img", "script", "link", "source", "a") and "&" in (self.get_starttag_text() or ""):
+            for k in ("src", "href"):
+                if k in a:
+                    raw = re.search(r"\s" + k + r"""\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", self.get_starttag_text(), re.I)
+                    if raw:
+                        v = next(g for g in raw.groups() if g is not None)
+                        a[k] = re.sub(r"&(#\d+|#x[0-9a-f]+|[a-z]+\d*);", lambda m: html_unescape(m.group(0)), v, flags=re.I)
+        if tag in self.tag_counts:
+            self.tag_counts[tag] += 1
+        if a.get("id"):
+            self.ids.append(a["id"])
+        if self.in_head and not self.head_seen_body:
+            if self.head_break is None and tag not in HEAD_ALLOWED and tag != "head":
+                self.head_break = f"<{tag}>"
+            elif self.head_break is not None:
+                n = self._seo_tag_name(tag, a)
+                if n and n not in self.seo_after_break:
+                    self.seo_after_break.append(n)
+        if tag in self.landmarks:
+            self.landmarks[tag] += 1
+        if tag == "main" or a.get("role") == "main":
+            self._main_depth += 1 if tag == "main" else 0
+        if tag == "button":
+            a["_text"] = []
+            self.buttons.append(a)
+            self._button = a
+        elif tag == "iframe":
+            self.iframes.append(a)
+        elif tag == "label":
+            self._label_depth += 1
+            if a.get("for"):
+                self.label_for.add(a["for"])
+        elif tag in ("input", "select", "textarea"):
+            t = (a.get("type") or "").lower()
+            if t not in ("hidden", "submit", "button", "reset", "image"):
+                a["_in_label"] = self._label_depth > 0
+                self.inputs.append(a)
+        if tag == "img" and self._anchor is not None:
+            self._anchor.setdefault("_img_alt", []).append(a.get("alt", ""))
         if tag == "html":
             self.html_lang = a.get("lang")
         elif tag == "head":
@@ -262,6 +335,13 @@ class Extractor(HTMLParser):
         elif tag == "a" and self._anchor is not None:
             self._anchor["_text"] = re.sub(r"\s+", " ", "".join(self._anchor["_text"])).strip()[:120]
             self._anchor = None
+        elif tag == "button" and self._button is not None:
+            self._button["_text"] = re.sub(r"\s+", " ", "".join(self._button["_text"])).strip()[:80]
+            self._button = None
+        elif tag == "main" and self._main_depth:
+            self._main_depth -= 1
+        elif tag == "label" and self._label_depth:
+            self._label_depth -= 1
         if tag in self.SKIP and self._skip:
             self._skip -= 1
 
@@ -276,6 +356,10 @@ class Extractor(HTMLParser):
             self.text.append(data)
         if self._anchor is not None and not self._skip:
             self._anchor["_text"].append(data)
+        if self._button is not None and not self._skip and isinstance(self._button.get("_text"), list):
+            self._button["_text"].append(data)
+        if self._main_depth and not self._skip and not self._in_title:
+            self.main_text.append(data)
 
 
 def norm_url(u):
@@ -468,6 +552,108 @@ def robots_allowed(groups, agent, path="/"):
     return (best is None or best[0] == "allow"), group[0]["agents"]
 
 
+_NUM_RE = re.compile(r"\d[\d\s\u00a0\u202f.,']*\d|\d")
+
+
+def _numbers_in(text):
+    """Every number the text can be read as: '2-3 7 800,00' gives 2, 3, 7, 800, 7800, ... (spaces are thousand separators or gaps)."""
+    out = set()
+    for m in _NUM_RE.findall(text):
+        groups = re.split(r"[\s\u00a0\u202f]+", m.strip())[:8]
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups) + 1):
+                t = re.sub(r"[.,]\d{1,2}$", "", "".join(groups[i:j]))   # drop decimals like ,00 / .50
+                t = re.sub(r"[.,']", "", t)
+                if t.isdigit():
+                    out.add(t.lstrip("0") or "0")
+    return out
+
+
+def a11y_summary(ex):
+    """Accessible names that also matter for search: link anchor text, buttons, iframes, form labels."""
+    empty_links = []
+    for an in ex.anchors:
+        href = (an.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        text = an.get("_text") if isinstance(an.get("_text"), str) else ""
+        alts = [x for x in an.get("_img_alt", []) if x.strip()]
+        if not text and not alts and not (an.get("aria-label") or an.get("title") or an.get("aria-labelledby")):
+            empty_links.append(href[:120])
+    btn = sum(1 for b in ex.buttons if not (b.get("_text") if isinstance(b.get("_text"), str) else "")
+              and not (b.get("aria-label") or b.get("title") or b.get("aria-labelledby")))
+    ifr = sum(1 for f in ex.iframes if not (f.get("title") or f.get("aria-label")))
+    unlabeled = sum(1 for i in ex.inputs if not (i.get("_in_label") or (i.get("id") and i["id"] in ex.label_for)
+                                                  or i.get("aria-label") or i.get("aria-labelledby") or i.get("title")))
+    return {"links_without_name": len(empty_links), "links_without_name_samples": sorted(set(empty_links))[:8],
+            "buttons_without_name": btn, "iframes_without_title": ifr, "form_fields_without_label": unlabeled}
+
+
+def resource_urls(ex, base):
+    """Images, scripts and stylesheets the page loads (for a status check)."""
+    urls = []
+    for im in ex.imgs:
+        src = im.get("src") or im.get("data-src") or ""
+        if src and not src.startswith("data:"):
+            urls.append(("image", urljoin(base, src)))
+    for sc in ex.scripts:
+        if sc.get("src"):
+            urls.append(("script", urljoin(base, sc["src"])))
+    for l in ex.links:
+        rel = (l.get("rel") or "").lower().split()
+        if ("stylesheet" in rel or "preload" in rel or "icon" in rel) and l.get("href"):
+            urls.append(("style" if "stylesheet" in rel else rel[0], urljoin(base, l["href"])))
+    seen, out = set(), []
+    for k, u in urls:
+        if u not in seen and u.startswith(("http://", "https://")):
+            seen.add(u)
+            out.append({"type": k, "url": u})
+    return out[:150]
+
+
+def schema_text_drift(docs, text):
+    """Values in JSON-LD that cannot be found in the visible text (SCH-05): names, phones, prices, ratings, street."""
+    low = text.lower()
+    digits = re.sub(r"\D", "", text)
+    nums = _numbers_in(text)
+    issues = []
+
+    def num_ok(v):
+        try:
+            n = str(int(float(str(v).replace(",", "."))))
+        except ValueError:
+            return True
+        return n == "0" or n in nums          # price 0 = free, often shown as a word
+
+    for d in docs:
+        for n in jsonld_nodes(d):
+            types = set(_node_types(n))
+            t = sorted(types)[0]
+            if types & ({"Product", "Organization", "Person", "Event"} | LOCAL_BUSINESS_TYPES):
+                name = n.get("name")
+                if isinstance(name, str) and name.strip():
+                    toks = [w for w in re.findall(r"[^\W_]{3,}", name.lower())]
+                    if name.lower() not in low and (not toks or sum(w in low for w in toks) / len(toks) < 0.5):
+                        issues.append({"type": t, "field": "name", "value": name[:80]})
+            tel = n.get("telephone")
+            if isinstance(tel, str) and len(re.sub(r"\D", "", tel)) >= 7 and re.sub(r"\D", "", tel)[-9:] not in digits:
+                issues.append({"type": t, "field": "telephone", "value": tel})
+            if "Offer" in types or "AggregateOffer" in types:
+                for f in ("price", "lowPrice"):
+                    if n.get(f) not in (None, "") and not num_ok(n[f]):
+                        issues.append({"type": t, "field": f, "value": str(n[f])})
+            if "AggregateRating" in types:
+                for f in ("reviewCount", "ratingCount"):
+                    if n.get(f) not in (None, "") and not num_ok(n[f]):
+                        issues.append({"type": t, "field": f, "value": str(n[f])})
+            addr = n.get("address")
+            if isinstance(addr, dict) and isinstance(addr.get("streetAddress"), str):
+                toks = [w for w in re.findall(r"[^\W\d_]{4,}", addr["streetAddress"].lower()) if w not in ("street", "вулиця", "улица")]
+                if toks and sum(w in low for w in toks) / len(toks) < 0.5:
+                    issues.append({"type": t, "field": "address.streetAddress", "value": addr["streetAddress"][:80]})
+    return issues[:20]
+
+
 def analyze_html(html, url):
     ex = Extractor()
     try:
@@ -608,6 +794,17 @@ def analyze_html(html, url):
         "jsonld": jsonld, "microdata_itemtypes": sorted(ex.microdata_types),
         "text_words": words,
         "html_bytes": len(html.encode("utf-8", errors="replace")),
+        "html_validity": {
+            "doctype": ex.doctype, "tag_counts": ex.tag_counts,
+            "head_break": ex.head_break, "seo_tags_after_head_break": ex.seo_after_break,
+            "duplicate_ids": sorted({i for i in ex.ids if ex.ids.count(i) > 1})[:15] if len(ex.ids) < 5000 else [],
+        },
+        "semantic": {"landmarks": ex.landmarks,
+                     "main_words": len(re.findall(r"\w+", " ".join(ex.main_text))),
+                     "main_share": round(len(re.findall(r"\w+", " ".join(ex.main_text))) / words, 2) if words else 0},
+        "a11y": a11y_summary(ex),
+        "resources": resource_urls(ex, base),
+        "schema_text_drift": schema_text_drift([j["data"] for j in jsonld if "data" in j], text),
         "external_domains": ext_domains[:20],
         "rdfa_types": sorted(ex.rdfa_types),
         "schema_fields": schema_audit([j["data"] for j in jsonld if "data" in j]),
@@ -750,6 +947,27 @@ def quick_flags(p, url):
         f.append("SCH-08 types without a Google rich result: " + ", ".join(sf["no_rich_result_types"]))
     if p.get("rdfa_types"):
         f.append("SCH-06 RDFa markup present: " + ", ".join(p["rdfa_types"][:5]) + " (check it does not conflict with JSON-LD)")
+    hv = p.get("html_validity") or {}
+    if hv.get("head_break"):
+        after = hv.get("seo_tags_after_head_break") or []
+        f.append(f"HEAD-11 {hv['head_break']} inside <head> ends the head for Google"
+                 + (f"; ignored after it: {', '.join(after)}" if after else ""))
+    for t, c in (hv.get("tag_counts") or {}).items():
+        if c > 1:
+            f.append(f"HEAD-11 {c} <{t}> tags")
+    if hv and not hv.get("doctype"):
+        f.append("HEAD-11 no <!DOCTYPE html> (quirks mode)")
+    sem = p.get("semantic") or {}
+    if sem and not sem["landmarks"].get("main"):
+        f.append("CNT-11 no <main> landmark")
+    a = p.get("a11y") or {}
+    if a.get("links_without_name"):
+        f.append(f"CNT-12 links without text/alt/aria-label: {a['links_without_name']}")
+    if a.get("buttons_without_name") or a.get("iframes_without_title") or a.get("form_fields_without_label"):
+        f.append(f"CNT-12 unnamed buttons {a.get('buttons_without_name', 0)}, iframes without title {a.get('iframes_without_title', 0)}, "
+                 f"unlabelled form fields {a.get('form_fields_without_label', 0)}")
+    for d in (p.get("schema_text_drift") or [])[:5]:
+        f.append(f"SCH-05 {d['type']}.{d['field']} '{d['value']}' not found in the visible text")
     hb = p.get("html_bytes") or 0
     if hb > GOOGLEBOT_HTML_LIMIT:
         f.append(f"RND-15 HTML is {hb // 1024} KB — over Googlebot's 2 MB limit, the rest is not processed")
@@ -1142,6 +1360,60 @@ def id_conflicts(pages):
             for i, vs in seen.items() if len(vs) > 1][:20]
 
 
+def canonical_chains(checked):
+    """Canonical targets that are not themselves the final word: redirect, 4xx, noindex, or point further (chain/loop)."""
+    by = {norm_url(c["url"]): c for c in checked}
+    out, fetched = [], 0
+    for c in checked:
+        can = c.get("canonical")
+        if c.get("status") != 200 or not can or c.get("canonical_is_self"):
+            continue
+        t = by.get(norm_url(can))
+        if t is None and fetched < 20:
+            r = fetch(can, ua="googlebot", follow=False)
+            fetched += 1
+            t = {"url": can, "status": r.get("status")}
+            if r.get("status") == 200 and r["body"]:
+                pa = analyze_html(body_text(r), can)
+                t["canonical"] = (pa.get("canonical") or [None])[0]
+                t["canonical_is_self"] = bool(t["canonical"]) and norm_url(t["canonical"]) == norm_url(can)
+                t["noindex"] = "noindex" in " ".join(pa.get("meta_robots") or []).lower()
+            time.sleep(DELAY)
+        if t is None:
+            continue
+        problem = None
+        if t.get("status") != 200:
+            problem = f"canonical target returns {t.get('status')}"
+        elif t.get("noindex"):
+            problem = "canonical target is noindex"
+        elif t.get("canonical") and not t.get("canonical_is_self"):
+            problem = "loop" if norm_url(t["canonical"]) == norm_url(c["url"]) else f"chain → {t['canonical']}"
+        if problem:
+            out.append({"url": c["url"], "canonical": can, "problem": problem})
+    return out[:50]
+
+
+def check_resources(page_resources, origin, limit):
+    """Status of images, scripts and stylesheets used by the pages (HEAD, GET on 405/403)."""
+    used_by = {}
+    for page, res in page_resources.items():
+        for r in res:
+            used_by.setdefault((r["type"], r["url"]), []).append(page)
+    items = sorted(used_by, key=lambda k: (not k[1].startswith(origin), -len(used_by[k])))
+    broken, checked = [], 0
+    for typ, u in items[:limit]:
+        r = fetch(u, ua="googlebot", method="HEAD")
+        if r.get("status") is None or r["status"] >= 400:
+            r = fetch(u, ua="googlebot")
+        checked += 1
+        st = r.get("status")
+        if st is None or st >= 400:
+            broken.append({"type": typ, "url": u[:200], "status": st or r.get("error"), "same_origin": u.startswith(origin),
+                           "used_on_pages": len(used_by[(typ, u)]), "used_on": used_by[(typ, u)][:3]})
+        time.sleep(DELAY / 2)
+    return {"unique": len(items), "checked": checked, "broken": broken}
+
+
 def cmd_site(args):
     base = args.base.rstrip("/")
     if not re.match(r"https?://", base):
@@ -1270,6 +1542,13 @@ def cmd_site(args):
             entry["jsonld_ids"] = pa.get("jsonld_ids")
             entry["html_bytes"] = pa.get("html_bytes")
             entry["schema_missing_required"] = pa.get("schema_fields", {}).get("missing_required")
+            hv = pa.get("html_validity") or {}
+            entry["head_break"] = hv.get("head_break")
+            entry["seo_tags_after_head_break"] = hv.get("seo_tags_after_head_break")
+            entry["has_main"] = bool((pa.get("semantic") or {}).get("landmarks", {}).get("main"))
+            entry["a11y"] = pa.get("a11y")
+            entry["schema_text_drift"] = pa.get("schema_text_drift")
+            entry["_resources"] = pa.get("resources") or []
             ee = pa.get("eeat") or {}
             entry["eeat"] = {"author": bool(ee.get("authors") or ee.get("rel_author")),
                              "date_published": bool(ee.get("date_published")), "date_modified": bool(ee.get("date_modified")),
@@ -1277,6 +1556,7 @@ def cmd_site(args):
         entry["non_ascii_url"] = non_ascii_url(u)
         checked.append(entry)
         time.sleep(DELAY)
+    page_resources = {c["url"]: c.pop("_resources", []) for c in checked}
     sm["sample_checked"] = checked
     sm["sample_problems"] = [c for c in checked if c.get("status") != 200 or c.get("noindex") or c.get("canonical_is_self") is False]
     ok = [c for c in checked if c.get("status") == 200]
@@ -1292,7 +1572,17 @@ def cmd_site(args):
             "with_external_links": sum(1 for c in ok if (c.get("eeat") or {}).get("external_domains")),
             "html_over_1_2mb": sum(1 for c in ok if (c.get("html_bytes") or 0) > GOOGLEBOT_HTML_LIMIT * 0.6),
             "schema_missing_required": sum(1 for c in ok if c.get("schema_missing_required")),
+            "without_title": sum(1 for c in ok if not (c.get("title") or "").strip()),
+            "under_20_words": sum(1 for c in ok if (c.get("text_words") or 0) < 20),
+            "head_break": sum(1 for c in ok if c.get("head_break")),
+            "seo_tags_after_head_break": sum(1 for c in ok if c.get("seo_tags_after_head_break")),
+            "without_main": sum(1 for c in ok if not c.get("has_main")),
+            "with_unnamed_links": sum(1 for c in ok if (c.get("a11y") or {}).get("links_without_name")),
+            "schema_text_drift": sum(1 for c in ok if c.get("schema_text_drift")),
+            "status_4xx_not_404": sum(1 for c in checked if c.get("status") and 400 <= c["status"] < 500 and c["status"] != 404),
         }
+        sm["canonical_chains"] = canonical_chains(checked)
+        sm["schema_text_drift"] = [{"url": c["url"], "issues": c["schema_text_drift"]} for c in ok if c.get("schema_text_drift")][:30]
         sm["cannibalization_candidates"] = cannibalization(checked)
         sm["i18n_parity"] = i18n_parity(checked, urls)
         sm["jsonld_id_conflicts"] = id_conflicts(ok)
@@ -1308,6 +1598,11 @@ def cmd_site(args):
                                     "problem": f"status {c.get('status')}, noindex {c.get('noindex')}, self-canonical {c.get('canonical_is_self')}"})
         sm["hreflang_target_problems"] = bad_alt[:50]
     report["sitemap"] = sm
+
+    # resources (images, css, js) referenced by the home page and the checked sitemap pages
+    if home.get("status") == 200 and home["body"]:
+        page_resources = {home["final_url"]: ha.get("resources") or [], **page_resources}
+    report["resources"] = check_resources(page_resources, canonical_origin, args.resource_limit)
 
     # link graph: what a crawler can reach from the home page through real <a href> links
     report["link_graph"] = crawl_links(canonical_origin, locs, args.crawl_limit)
@@ -1385,6 +1680,24 @@ def cmd_site(args):
         flags.append(f"HEAD-10 {len(nc)} linked URLs declare a canonical elsewhere (internal links should use the canonical URL)")
     if lg.get("large_html"):
         flags.append(f"RND-15 {len(lg['large_html'])} pages have HTML over 1.2 MB (Googlebot limit 2 MB)")
+    if sm.get("canonical_chains"):
+        flags.append(f"HEAD-05 {len(sm['canonical_chains'])} canonicals point to a URL that redirects, fails, is noindex or canonicalises elsewhere")
+    rs = report.get("resources") or {}
+    if rs.get("broken"):
+        flags.append(f"RND-16 {len(rs['broken'])} of {rs['checked']} checked images/scripts/styles return 4xx/5xx or fail")
+    ps = sm.get("page_stats") or {}
+    if ps.get("status_4xx_not_404"):
+        flags.append(f"MAP-02 {ps['status_4xx_not_404']} sitemap URLs return a 4xx other than 404 (403/401/410…)")
+    if ps.get("seo_tags_after_head_break"):
+        flags.append(f"HEAD-11 {ps['seo_tags_after_head_break']} sitemap pages have SEO tags after an element that ends <head> for Google")
+    if ps.get("without_title"):
+        flags.append(f"HEAD-03 {ps['without_title']} sitemap pages have no <title> (severe: no_title)")
+    if ps.get("under_20_words"):
+        flags.append(f"CNT-05 {ps['under_20_words']} sitemap pages have < 20 words (severe: empty_page if they are landing pages)")
+    if ps.get("with_unnamed_links"):
+        flags.append(f"CNT-12 {ps['with_unnamed_links']} sitemap pages have links without text, alt or aria-label (icon links)")
+    if ps.get("schema_text_drift"):
+        flags.append(f"SCH-05 {ps['schema_text_drift']} sitemap pages have JSON-LD values not found in the visible text")
     if sm.get("hreflang_target_problems"):
         flags.append(f"HEAD-10 / I18N-04 {len(sm['hreflang_target_problems'])} sitemap hreflang targets are not canonical 200 URLs")
     cc = [c for c in sm.get("cannibalization_candidates") or [] if not c["likely_template_siblings"]]
@@ -1452,6 +1765,7 @@ def main():
     s.add_argument("--sample", type=int, default=30, help="sitemap URLs to health-check when the sitemap is larger than --full-limit")
     s.add_argument("--full-limit", type=int, default=500, help="check every sitemap URL when there are at most this many")
     s.add_argument("--crawl-limit", type=int, default=400, help="max requests for the link-graph crawl from the home page")
+    s.add_argument("--resource-limit", type=int, default=120, help="max images/scripts/styles to status-check (same-origin first)")
     s.add_argument("--delay", type=float, default=0.3)
     s.add_argument("--out")
     args = ap.parse_args()

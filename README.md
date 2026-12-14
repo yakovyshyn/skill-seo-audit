@@ -12,18 +12,18 @@ It works from a live URL, from a project directory (it builds the production out
 
 ## What it checks
 
-100 items in 13 categories ([full checklist](skills/seo-audit/references/checklist.md)):
+106 items in 13 categories ([full checklist](skills/seo-audit/references/checklist.md)):
 
 | Category | Examples |
 |---|---|
-| Rendering & indexability | SSR content in raw HTML, statuses, redirects, orphan pages, broken internal links, links to redirects, HTML over Googlebot's 2 MB limit, client-side navigation and hydration |
-| Head | `html lang`, title, description, canonical, robots, favicon, duplicates, canonical consistency across links / sitemap / hreflang |
-| Content | one H1, images and alt, thin pages, duplicates, trust pages (About, Contact, Privacy), authorship and freshness, keyword cannibalization |
+| Rendering & indexability | SSR content in raw HTML, statuses, redirects, orphan pages, broken internal links, links to redirects, HTML over Googlebot's 2 MB limit, broken images/CSS/JS, JavaScript errors, client-side navigation and hydration |
+| Head | `html lang`, title, description, canonical, robots, favicon, duplicates, canonical chains and loops, canonical consistency across links / sitemap / hreflang, a `<head>` broken by a stray element |
+| Content | one H1, images and alt, thin pages, duplicates, trust pages (About, Contact, Privacy), authorship and freshness, keyword cannibalization, semantic HTML (`<main>`, `<article>`), links and buttons without a name |
 | URL | one URL per page, lowercase, hyphens, **no Cyrillic / non-ASCII** |
-| Schema.org | Organization, WebSite, types per page, values match visible content, required/recommended fields, entity consistency across pages |
+| Schema.org | Organization, WebSite, types per page, values match visible content (checked automatically: name, phone, price, address), required/recommended fields, entity consistency across pages |
 | robots.txt / sitemap / llms.txt | availability, blocking, sitemap = real linked pages, lastmod, AI bots split into search / training / user-triggered, IndexNow |
 | Multilingual | hreflang set and reciprocity, ISO codes, x-default, no auto-redirects, language switcher, content parity between language versions |
-| Performance, social, security | lab LCP/CLS, compression, Open Graph, Twitter cards, security headers |
+| Performance, social, security | lab LCP/CLS, optional Lighthouse diagnostics (render-blocking, TBT, image and JS savings), compression, Open Graph, Twitter cards, security headers |
 | Page elements | intent, breadcrumbs, FAQ, reviews, E-E-A-T, NAP for local businesses, CTA, contextual links, first screen |
 
 The score is computed by a script, not guessed: item weights (P0 = 5, P1 = 3, P2 = 1), category weights, and caps so a critical problem cannot be offset by small wins. YMYL sites (health, finance, legal, gambling) get stricter trust requirements. See [scoring.md](skills/seo-audit/references/scoring.md).
@@ -32,7 +32,7 @@ The score is computed by a script, not guessed: item weights (P0 = 5, P1 = 3, P2
 
 - [Claude Code](https://claude.com/claude-code)
 - Python 3.8+ (standard library only)
-- Optional, for browser checks: Node.js 18+ and Playwright with Chromium. If it is missing, Claude installs it into `~/.cache/seo-audit` on first use; without it, browser-only items are marked "unchecked".
+- Optional, for browser checks: Node.js 18+ and Playwright with Chromium (Lighthouse runs through `npx` on the same Chromium). If it is missing, Claude installs it into `~/.cache/seo-audit` on first use; without it, browser-only items are marked "unchecked".
 
 ## Installation
 
@@ -88,7 +88,7 @@ What happens:
 
 1. Claude works out the business and the purpose of each page (home, category, service, article, contacts…) so every page is judged against what it should contain.
 2. `seo_probe.py` fetches robots.txt, the sitemap (every URL up to 500), host variants, a 404 probe and llms.txt, crawls internal links from the home page, and analyses raw HTML as Googlebot-mobile and as a desktop browser.
-3. Playwright checks client-side navigation, hydration, mobile vs desktop, the language switcher, lab LCP/CLS and page elements.
+3. Playwright checks client-side navigation, hydration, JavaScript errors, failed resources, mobile vs desktop, the language switcher, lab LCP/CLS and page elements; Lighthouse adds lab diagnostics if available.
 4. Every checklist item gets a status, evidence and a fix; `score.py` computes the score.
 5. The report `seo-audit-report.md` is saved to the project root (or the current directory), and a short summary appears in the chat.
 6. In project mode Claude asks before applying any fix, then rebuilds and shows the score before → after.
@@ -152,18 +152,19 @@ python3 $SKILL/scripts/score.py results.json --md
 skills/seo-audit/
   SKILL.md             instructions Claude follows
   references/
-    checklist.md       all 100 items with IDs and priorities (the scoring criteria)
+    checklist.md       all 106 items with IDs and priorities (the scoring criteria)
     scoring.md         status rules, weights, caps, YMYL, confidence
     fixes-nuxt.md      where to fix each item in Nuxt (+ other frameworks briefly)
   scripts/
     seo_probe.py       raw HTML and site-level checks (Python stdlib)
     browser_checks.cjs Playwright: navigation, hydration, mobile, i18n, lab performance
     page_elements.cjs  Playwright: breadcrumbs, FAQ, reviews, NAP, CTA, links, media
+    lighthouse_summary.py  optional: short summary of Lighthouse reports
     score.py           0–100 score from results.json
 ```
 
 ## Limits
 
 - It samples, it does not crawl the whole site: up to 500 sitemap URLs and about 400 requests for the link graph, with a delay between requests.
-- Field Core Web Vitals, Search Console data and IP-based redirects cannot be seen from outside; they are listed as manual checks.
+- Field Core Web Vitals, Search Console data, positions, backlinks, AI-answer visibility and IP-based redirects cannot be seen from outside; the report lists them as manual checks with what to look at.
 - It never commits, pushes, deploys or edits `.env`, and changes project code only after you agree.

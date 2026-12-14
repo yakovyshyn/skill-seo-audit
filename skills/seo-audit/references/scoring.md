@@ -42,6 +42,7 @@ Optional fields:
 |---|---|---|
 | `"ymyl": true` | top level | YMYL site (health, finance, legal, gambling, safety): CNT-08 → P0, CNT-09 → P1, PGE-05 → P1 |
 | `"priority"` + `"priority_reason"` | a result | changes that item's priority for this site; without a reason the override is rejected and listed as invalid. Use rarely and say why in the report |
+| `"severe"` | a result | hard cap for a page-breaking problem: `"no_title"` on HEAD-03 → max 69, `"head_broken"` on HEAD-11 → max 59, `"empty_page"` on CNT-05 → max 49. Only on fail/partial, not on hypotheses; on any other item it is rejected as invalid |
 | `"confidence"` | a result | `confirmed` / `likely` / `hypothesis`. A `hypothesis` fail/partial lowers the score but triggers no cap |
 
 ### How to set `ratio` honestly
@@ -66,6 +67,7 @@ A site whose platform renders well (Wix, Tilda, Shopify) scores 100 % on RND alm
    - 4+ P1 items with `fail` (including partial < 0.5) → max 59;
    - 3+ P0 items with `fail` → max 49;
    - at least one P0 with `fail` or `partial` → max 74.
+   - `"severe"` on a result → its cap (69 / 59 / 49, see the optional fields table).
    Priorities here are the effective ones (after `ymyl` and overrides); results with `confidence: "hypothesis"` do not count towards any cap.
 6. Coverage = weight of checked items / weight of applicable items × 100. Below 70 % the score is marked preliminary.
 

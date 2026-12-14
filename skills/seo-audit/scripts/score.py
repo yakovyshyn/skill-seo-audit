@@ -27,6 +27,12 @@ P1_FAIL_CAP = (4, 59)  # this many failed P1 items → score at most 59
 # YMYL sites (health, finance, legal, gambling, safety): trust items weigh more ("ymyl": true in results.json)
 YMYL_RAISE = {"CNT-08": "P0", "CNT-09": "P1", "PGE-05": "P1"}
 CONFIDENCE = {"confirmed", "likely", "hypothesis"}
+# hard caps for problems that break a page outright; set "severe": "<kind>" on the failing result
+SEVERE_CAPS = {
+    "no_title": ("HEAD-03", 69, "indexable pages without <title>"),
+    "head_broken": ("HEAD-11", 59, "SEO tags ignored after an element that ends <head>"),
+    "empty_page": ("CNT-05", 49, "landing pages with almost no text (< 20 words)"),
+}
 
 CAT_RE = re.compile(r"^##\s+\d+\.\s+(.+?)\s+\(([A-Z0-9]+)\)\s*$")
 ITEM_RE = re.compile(r"^-\s+\*\*([A-Z0-9]+-\d+)\*\*\s+·\s+(P[012])\s+·\s+(.*)$")
@@ -93,6 +99,7 @@ def compute(results_doc, checks, cat_names):
     cats = {}
     applicable_w = checked_w = 0
     p0_fail, p0_fail_or_partial, blockers, p1_fail, demoted, hypotheses = [], [], [], [], [], []
+    severe = []
     for cid, chk in checks.items():
         r = by_id.get(cid, {"status": "unchecked"})
         st = r["status"]
@@ -120,6 +127,12 @@ def compute(results_doc, checks, cat_names):
         if r.get("confidence") == "hypothesis" and st in ("fail", "partial"):
             hypotheses.append(cid)
             continue
+        sv = r.get("severe")
+        if sv:
+            if sv in SEVERE_CAPS and SEVERE_CAPS[sv][0] == cid and st in ("fail", "partial"):
+                severe.append(sv)
+            elif sv not in SEVERE_CAPS or SEVERE_CAPS[sv][0] != cid:
+                invalid.append(f"{cid} (severe '{sv}' does not belong to this item)")
         if pr == "P0" and st == "fail":
             p0_fail.append(cid)
         if pr == "P1" and st == "fail":
@@ -156,7 +169,11 @@ def compute(results_doc, checks, cat_names):
         cap, cap_reason = 74, f"P0 items with problems: {', '.join(p0_fail_or_partial)}"
     if len(p1_fail) >= P1_FAIL_CAP[0] and cap > P1_FAIL_CAP[1]:
         cap, cap_reason = P1_FAIL_CAP[1], f"{len(p1_fail)} P1 items failed: {', '.join(p1_fail)}"
-    if len(p0_fail) >= 3:
+    for sv in severe:
+        _, c, why = SEVERE_CAPS[sv]
+        if c < cap:
+            cap, cap_reason = c, why
+    if len(p0_fail) >= 3 and cap > 49:
         cap, cap_reason = 49, f"{len(p0_fail)} P0 items failed: {', '.join(p0_fail)}"
     if blockers:
         cap, cap_reason = 29, f"indexing blocker: {', '.join(blockers)}"
